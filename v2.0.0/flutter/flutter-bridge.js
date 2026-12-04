@@ -7,6 +7,43 @@
 (function(window) {
   'use strict';
 
+  // BEGIN GENERATED DIAGNOSTICS
+  // Embedded privately in existing scripts: no new template dependency.
+  // The host owns __ergonDevTools. Never create, persist or modify it.
+  var ergonDiagnostics = (function() {
+      function enabled(feature) {
+          try {
+              var state = window.__ergonDevTools;
+              if (!state || typeof state !== "object" || Array.isArray(state) ||
+                  state.version !== 1 ||
+                  typeof state.debugAllowed !== "boolean" ||
+                  typeof state.developerAllowed !== "boolean" ||
+                  typeof state.debugEnabled !== "boolean" ||
+                  typeof state.developerEnabled !== "boolean") return false;
+              return state[feature + "Allowed"] === true && state[feature + "Enabled"] === true;
+          } catch (_) {
+              return false;
+          }
+      }
+
+      return {
+          debugEnabled: function() { return enabled("debug"); },
+          developerEnabled: function() { return enabled("developer"); },
+          // Only call with controlled, static messages, never native/server payloads.
+          write: function(message, level) {
+              if (level !== "error" && !enabled("debug")) return;
+              try {
+                  if (window.console && typeof window.console.log === "function") {
+                      window.console.log(message);
+                  }
+              } catch (_) {
+                  // Diagnostics must not interrupt normal functionality.
+              }
+          }
+      };
+  })();
+  // END GENERATED DIAGNOSTICS
+
   var isIOS = /iPad|iPhone|iPod/.test(window.navigator.userAgent) ||
     (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
   if (isIOS) {
@@ -33,7 +70,6 @@
 
   // Config
   var BRIDGE_CONFIG = {
-    debug: true,
     timeout: 30000,  // 30 secondi per camera/media operations
     maxRetries: 3
   };
@@ -46,7 +82,6 @@
   }
 
   function log(message, level) {
-    if (!BRIDGE_CONFIG.debug && level !== 'error') return;
 
     var prefix = {
       'info': '[INFO]',
@@ -55,7 +90,7 @@
       'success': '[OK]'
     }[level || 'info'] || '[LOG]';
 
-    console.log(prefix + ' [BRIDGE] ' + message);
+    ergonDiagnostics.write(prefix + ' [BRIDGE] ' + message, level);
   }
 
   function sendCommand(command, data, options) {
@@ -63,7 +98,7 @@
     options = options || {};
     return new Promise(function(resolve, reject) {
       var requestId = generateRequestId();
-      log('Invio comando: ' + command + ' [' + requestId + ']');
+      log('Invio comando bridge');
 
       var effectiveTimeout = options.timeout === 0 ? 0 : (options.timeout || BRIDGE_CONFIG.timeout);
       var timeoutId = null;
@@ -99,11 +134,11 @@
     var message = event.data;
     if (!message || message.type !== 'BRIDGE_RESPONSE') return;
 
-    log('Ricevuta risposta per: ' + message.id);
+    log('Ricevuta risposta bridge');
 
     var pending = pendingRequests.get(message.id);
     if (!pending) {
-      log('Nessuna richiesta in attesa per ID: ' + message.id, 'warn');
+      log('Nessuna richiesta in attesa per la risposta', 'warn');
       return;
     }
 
@@ -111,10 +146,10 @@
     pendingRequests.delete(message.id);
 
     if (message.error) {
-      log('Errore: ' + message.error, 'error');
+      log('Comando bridge fallito', 'error');
       pending.reject(new Error(message.error));
     } else {
-      log('Successo: ' + pending.command, 'success');
+      log('Comando bridge completato', 'success');
       pending.resolve(message.data);
     }
   });
@@ -131,15 +166,15 @@
   window.cordova.plugin.http = {
     _globalHeaders: {},
     setHeader: function(key, value) {
-      log('HTTP Header: ' + key + ' = ' + value);
+      log('HTTP Header impostato');
       this._globalHeaders[key] = value;
     },
     setCookie: function(url, cookie, options) {
-      log('HTTP setCookie: ' + url);
+      log('HTTP setCookie');
       sendCommand('httpSetCookie', { url: url, cookie: cookie, options: options });
     },
     request: function(url, options, success, failure) {
-      log('HTTP Request: ' + url);
+      log('HTTP Request');
       var requestData = {
         url: url,
         method: options.method || 'GET',
@@ -171,7 +206,7 @@
   // InAppBrowser
   window.cordova.InAppBrowser = {
     open: function(url, target, options) {
-      log('InAppBrowser.open: ' + url);
+      log('InAppBrowser.open');
       sendCommand('inAppBrowserOpen', { url: url, target: target || '_system', options: options || '' });
     }
   };
@@ -281,7 +316,7 @@
           success && success();
         })
         .catch(function(error) {
-          log('Errore pulizia cache: ' + error, 'error');
+          log('Errore pulizia cache', 'error');
           failure && failure(error);
         });
     } else {
@@ -305,7 +340,7 @@
       filesystem: filesystem,
 
       file: function(successCallback, errorCallback) {
-        log('FileEntry.file: ' + this.fullPath);
+        log('FileEntry.file');
 
         // Determina se il file è binario dall'estensione
         var ext = this.name.split('.').pop().toLowerCase();
@@ -316,7 +351,7 @@
           .then(function(result) {
             // Controlla se c'è un errore nel result
             if (result.error) {
-              log('Errore lettura file: ' + result.error, 'error');
+              log('Errore lettura file', 'error');
               errorCallback && errorCallback({ code: result.code || 1, message: result.error });
               return;
             }
@@ -381,17 +416,17 @@
               return blob.slice(start || 0, end || blob.size, mimeType);
             };
 
-            log('File object creato: ' + file.name + ' (' + file.size + ' bytes, type: ' + file.type + ')');
+            log('File object creato');
             successCallback && successCallback(file);
           }.bind(this))
           .catch(function(error) {
-            log('Errore lettura file: ' + error, 'error');
+            log('Errore lettura file', 'error');
             errorCallback && errorCallback({ code: 1, message: error.message });
           });
       },
 
       createWriter: function(successCallback, errorCallback) {
-        log('FileEntry.createWriter: ' + this.fullPath);
+        log('FileEntry.createWriter');
         var filePath = cleanPath;
 
         var writer = {
@@ -412,20 +447,20 @@
               sendCommand('fileWrite', { path: filePath, data: reader.result })
                 .then(function(result) {
                   if (result.error) {
-                    log('Errore scrittura: ' + result.error, 'error');
+                    log('Errore scrittura', 'error');
                     writer.onerror && writer.onerror({ message: result.error });
                   } else {
-                    log('File scritto: ' + filePath + ' (' + result.size + ' bytes)', 'success');
+                    log('File scritto', 'success');
                     writer.onwriteend && writer.onwriteend();
                   }
                 })
                 .catch(function(error) {
-                  log('Errore scrittura: ' + error, 'error');
+                  log('Errore scrittura', 'error');
                   writer.onerror && writer.onerror(error);
                 });
             };
             reader.onerror = function(error) {
-              log('Errore lettura blob: ' + error, 'error');
+              log('Errore lettura blob', 'error');
               writer.onerror && writer.onerror(error);
             };
             reader.readAsText(blob);
@@ -435,7 +470,7 @@
             this.position = offset;
           },
           truncate: function(size) {
-            log('FileWriter.truncate: ' + size);
+            log('FileWriter.truncate');
           },
           abort: function() {
             log('FileWriter.abort');
@@ -446,7 +481,7 @@
       },
 
       remove: function(successCallback, errorCallback) {
-        log('FileEntry.remove: ' + this.fullPath);
+        log('FileEntry.remove');
         sendCommand('fileDelete', { path: cleanPath })
           .then(function() {
             successCallback && successCallback();
@@ -469,7 +504,7 @@
       filesystem: filesystem,
 
       getFile: function(filename, options, successCallback, errorCallback) {
-        log('DirectoryEntry.getFile: ' + filename);
+        log('DirectoryEntry.getFile');
         var filePath = (this.fullPath === '/' ? '/' : this.fullPath + '/') + filename;
         var fileEntry = createFileEntry(filePath, this.filesystem);
 
@@ -493,7 +528,7 @@
       },
 
       getDirectory: function(dirname, options, successCallback, errorCallback) {
-        log('DirectoryEntry.getDirectory: ' + dirname);
+        log('DirectoryEntry.getDirectory');
         var dirPath = (this.fullPath === '/' ? '/' : this.fullPath + '/') + dirname;
         var dirEntry = createDirectoryEntry(dirPath, this.filesystem);
         successCallback && successCallback(dirEntry);
@@ -509,7 +544,7 @@
       },
 
       removeRecursively: function(successCallback, errorCallback) {
-        log('DirectoryEntry.removeRecursively: ' + this.fullPath);
+        log('DirectoryEntry.removeRecursively');
         sendCommand('directoryRemove', { path: this.fullPath })
           .then(function() {
             successCallback && successCallback();
@@ -528,7 +563,7 @@
   FileSystemMock.root = createDirectoryEntry('', FileSystemMock);
 
   window.resolveLocalFileSystemURL = function(url, successCallback, errorCallback) {
-    log('resolveLocalFileSystemURL: ' + url);
+    log('resolveLocalFileSystemURL');
     var path = url
       .replace('cdvfile://localhost/persistent/', '')
       .replace('file://', '')
@@ -548,19 +583,19 @@
             successCallback && successCallback(createFileEntry(path, FileSystemMock));
           } else {
             // Il file NON esiste, chiama errorCallback
-            log('File non trovato: ' + path, 'error');
+            log('File non trovato', 'error');
             errorCallback && errorCallback({ code: 1, message: 'File non trovato' });
           }
         })
         .catch(function(error) {
-          log('Errore verifica file: ' + error, 'error');
+          log('Errore verifica file', 'error');
           errorCallback && errorCallback({ code: 1, message: error.message });
         });
     }
   };
 
   window.requestFileSystem = function(type, size, successCallback, errorCallback) {
-    log('requestFileSystem: type=' + type + ', size=' + size);
+    log('requestFileSystem');
     successCallback && successCallback(FileSystemMock);
   };
 
@@ -598,7 +633,7 @@
   if (!navigator.camera) {
     navigator.camera = {
       getPicture: function(successCallback, errorCallback, options) {
-        log('Camera.getPicture chiamato con options: ' + JSON.stringify(options));
+        log('Camera.getPicture');
 
         var sourceType = options.sourceType !== undefined ? options.sourceType : Camera.PictureSourceType.CAMERA;
         var mediaType = options.mediaType !== undefined ? options.mediaType : Camera.MediaType.PICTURE;
@@ -628,11 +663,11 @@
           saveToPhotoAlbum: options.saveToPhotoAlbum || false
         }, { timeout: 0 })  // Nessun timeout per operazioni camera
         .then(function(result) {
-          log('Camera.getPicture success: ' + result.filePath, 'success');
+          log('Camera.getPicture success', 'success');
           successCallback && successCallback(result.filePath);
         })
         .catch(function(error) {
-          log('Camera.getPicture error: ' + error.message, 'error');
+          log('Camera.getPicture error', 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -652,7 +687,7 @@
   if (!navigator.device.capture) {
     navigator.device.capture = {
       captureVideo: function(successCallback, errorCallback, options) {
-        log('Capture.captureVideo chiamato con options: ' + JSON.stringify(options));
+        log('Capture.captureVideo');
 
         sendCommand('captureVideo', {
           limit: (options && options.limit) || 1,
@@ -672,7 +707,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureVideo error: ' + error.message, 'error');
+          log('Capture.captureVideo error', 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -697,7 +732,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureImage error: ' + error.message, 'error');
+          log('Capture.captureImage error', 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -723,7 +758,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureAudio error: ' + error.message, 'error');
+          log('Capture.captureAudio error', 'error');
           errorCallback && errorCallback(error.message);
         });
       }
@@ -736,7 +771,7 @@
   if (!navigator.device.audiorecorder) {
     navigator.device.audiorecorder = {
       recordAudio: function(successCallback, errorCallback, duration) {
-        log('AudioRecorder.recordAudio chiamato con duration: ' + duration);
+        log('AudioRecorder.recordAudio');
 
         sendCommand('audioRecorderRecord', {
           duration: duration || 0
@@ -751,7 +786,7 @@
           successCallback && successCallback(jsonResult);
         })
         .catch(function(error) {
-          log('AudioRecorder.recordAudio error: ' + error.message, 'error');
+          log('AudioRecorder.recordAudio error', 'error');
           errorCallback && errorCallback(error.message);
         });
       }
@@ -792,7 +827,7 @@
   };
 
   window.FileTransfer.prototype.upload = function(filePath, server, successCallback, errorCallback, options, trustAllHosts) {
-    log('FileTransfer.upload chiamato: ' + filePath + ' -> ' + server);
+    log('FileTransfer.upload');
 
     options = options || new FileUploadOptions();
 
@@ -807,7 +842,7 @@
       headers: options.headers
     }, { timeout: 0 }) // Nessun timeout, gestito da Flutter
     .then(function(result) {
-      log('FileTransfer: Upload completato con status ' + result.responseCode, 'success');
+      log('FileTransfer: Upload completato', 'success');
 
       var uploadResult = {
         bytesSent: result.bytesSent,
@@ -819,7 +854,7 @@
       if (result.responseCode >= 200 && result.responseCode < 300) {
         successCallback && successCallback(uploadResult);
       } else {
-        log('FileTransfer: Upload fallito con status ' + result.responseCode, 'error');
+        log('FileTransfer: Upload fallito', 'error');
         errorCallback && errorCallback(new FileTransferError(
           FileTransferError.CONNECTION_ERR,
           filePath,
@@ -830,7 +865,7 @@
       }
     })
     .catch(function(error) {
-      log('FileTransfer: Errore upload: ' + error.message, 'error');
+      log('FileTransfer: Errore upload', 'error');
       errorCallback && errorCallback(new FileTransferError(
         FileTransferError.CONNECTION_ERR,
         filePath,
@@ -867,7 +902,7 @@
   var originalAddEventListener = document.addEventListener;
   document.addEventListener = function(type, listener, options) {
     if (type === 'deviceready') {
-      log('Listener deviceready registrato' + (deviceReadyFired ? ' (deviceready già fired, calling immediately)' : ''));
+      log('Listener deviceready registrato');
       
       if (deviceReadyFired) {
         // deviceready già dispatched, chiama il listener immediatamente
@@ -923,12 +958,12 @@
           window.device.manufacturer = 'Unknown';
           window.device.isVirtual = false;
 
-          log('Device info caricato: ' + JSON.stringify(window.device), 'success');
+          log('Device info caricato', 'success');
 
           dispatchDeviceReady();
         })
         .catch(function(error) {
-          log('Errore caricamento device info: ' + error, 'error');
+          log('Errore caricamento device info', 'error');
           window.device.platform = 'Android';
           window.device.uuid = 'unknown';
           window.device.serial = 'unknown';
