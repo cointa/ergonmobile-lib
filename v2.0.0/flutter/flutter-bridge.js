@@ -7,63 +7,25 @@
 (function(window) {
   'use strict';
 
-  // BEGIN GENERATED DIAGNOSTICS
-  // Embedded privately in existing scripts: no new template dependency.
-  // The host owns __ergonDevTools. Never create, persist or modify it.
-  var ergonDiagnostics = (function() {
-      function enabled(feature) {
-          try {
-              var state = window.__ergonDevTools;
-              if (!state || typeof state !== "object" || Array.isArray(state) ||
-                  state.version !== 1 ||
-                  typeof state.debugAllowed !== "boolean" ||
-                  typeof state.developerAllowed !== "boolean" ||
-                  typeof state.debugEnabled !== "boolean" ||
-                  typeof state.developerEnabled !== "boolean") return false;
-              return state[feature + "Allowed"] === true && state[feature + "Enabled"] === true;
-          } catch (_) {
-              return false;
-          }
-      }
-
-      return {
-          debugEnabled: function() { return enabled("debug"); },
-          developerEnabled: function() { return enabled("developer"); },
-          // Only call with controlled, static messages, never native/server payloads.
-          write: function(message, level) {
-              if (level !== "error" && !enabled("debug")) return;
-              try {
-                  if (window.console && typeof window.console.log === "function") {
-                      window.console.log(message);
-                  }
-              } catch (_) {
-                  // Diagnostics must not interrupt normal functionality.
-              }
-          }
-      };
-  })();
-  // END GENERATED DIAGNOSTICS
+  if (window.__bridge) return;
 
   var isIOS = /iPad|iPhone|iPod/.test(window.navigator.userAgent) ||
     (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
   if (isIOS) {
     function fixFastClickInputFocus() {
       if (!window.FastClick) return;
-
       var originalFocus = window.FastClick.prototype.focus;
       window.FastClick.prototype.focus = function(targetElement) {
-        // FastClick's setSelectionRange alone does not focus WKWebView inputs on iOS.
+        // FastClick's setSelectionRange alone does not focus WKWebView inputs.
         if (targetElement.tagName === 'INPUT' || targetElement.tagName === 'TEXTAREA') {
           targetElement.focus();
         }
         return originalFocus.call(this, targetElement);
       };
     }
-
-    // The remote template loads this bridge before Onsen, unlike the local app.
-    if (window.FastClick) {
-      fixFastClickInputFocus();
-    } else if (document.readyState === 'loading') {
+    // Remote templates load this bridge before Onsen; the local app after it.
+    if (window.FastClick) fixFastClickInputFocus();
+    else if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', fixFastClickInputFocus, { once: true });
     }
   }
@@ -77,11 +39,44 @@
   var requestIdCounter = 0;
   var pendingRequests = new Map();
 
+  function legacyPlatformToken() {
+    if (/Android/i.test(window.navigator.userAgent)) return 'Android';
+    if (/iPhone|iPad|iPod/i.test(window.navigator.userAgent)) return 'iOS';
+    if (window.__ergonDesktop) return 'Windows';
+    return 'browser';
+  }
+
+  function bridgeUserAgent() {
+    var version = (window.__ergonAppVersion || '').toString();
+    var platform = (window.device && window.device.platform ? window.device.platform : legacyPlatformToken()).toString();
+    var platformValue = platform.toLowerCase() === 'android'
+      ? 'android'
+      : (platform.toLowerCase() === 'ios' ? 'ios' : (window.__ergonDesktop ? 'windows' : 'web'));
+    var appVersion = version ? '; app-version=' + version : '';
+    return 'ergonapp ergonapp-flutter' + appVersion + '; platform=' + platformValue + ';';
+  }
+
   function generateRequestId() {
     return 'req_' + Date.now() + '_' + (++requestIdCounter);
   }
 
+  function isDebugEnabled() {
+    var state = window.__ergonDevTools;
+    return !!(state && state.version === 1 &&
+      ['debugAllowed', 'developerAllowed', 'debugEnabled', 'developerEnabled']
+        .every(function(key) { return typeof state[key] === 'boolean'; }) &&
+      state.debugAllowed === true && state.debugEnabled === true);
+  }
+
+  var safeLogEvents = [
+    'Invio comando', 'Ricevuta risposta per', 'Successo', 'HTTP Header',
+    'HTTP setCookie', 'HTTP Request', 'InAppBrowser.open', 'FileEntry.file',
+    'FileEntry.createWriter', 'FileEntry.remove', 'resolveLocalFileSystemURL',
+    'FileTransfer.upload', 'Device info caricato',
+    'Bridge postMessage caricato e pronto!', 'Bridge inizializzato e in attesa di platformReady'
+  ];
   function log(message, level) {
+    if (!isDebugEnabled() && level !== 'error') return;
 
     var prefix = {
       'info': '[INFO]',
@@ -90,15 +85,26 @@
       'success': '[OK]'
     }[level || 'info'] || '[LOG]';
 
-    ergonDiagnostics.write(prefix + ' [BRIDGE] ' + message, level);
+    // Print fixed labels only, never raw headers, URLs, payloads or exceptions.
+    var event = safeLogEvents.find(function(label) {
+      return typeof message === 'string' &&
+        (message === label || message.indexOf(label + ':') === 0);
+    });
+    console.log(prefix + ' [BRIDGE] ' + (event || 'Evento bridge (dettagli omessi)'));
   }
 
   function sendCommand(command, data, options) {
+    if (window.__ergonDesktop &&
+        (/^qrScanner/.test(command) ||
+         (command === 'cameraTakePicture' && !(window.__ergonCapabilities && window.__ergonCapabilities.cameraCapture)) ||
+         /^capture/.test(command) || command === 'audioRecorderRecord')) {
+      return Promise.reject(new Error('Funzionalità non disponibile su desktop'));
+    }
     data = data || {};
     options = options || {};
     return new Promise(function(resolve, reject) {
       var requestId = generateRequestId();
-      log('Invio comando bridge');
+      log('Invio comando: ' + command + ' [' + requestId + ']');
 
       var effectiveTimeout = options.timeout === 0 ? 0 : (options.timeout || BRIDGE_CONFIG.timeout);
       var timeoutId = null;
@@ -134,28 +140,49 @@
     var message = event.data;
     if (!message || message.type !== 'BRIDGE_RESPONSE') return;
 
-    log('Ricevuta risposta bridge');
+    log('Ricevuta risposta per: ' + message.id);
 
     var pending = pendingRequests.get(message.id);
     if (!pending) {
-      log('Nessuna richiesta in attesa per la risposta', 'warn');
+      log('Nessuna richiesta in attesa per ID: ' + message.id, 'warn');
       return;
     }
 
     clearTimeout(pending.timeoutId);
     pendingRequests.delete(message.id);
 
-    if (message.error) {
-      log('Comando bridge fallito', 'error');
-      pending.reject(new Error(message.error));
+    var error = message.error || (window.__ergonLegacyCordova && message.data && message.data.error);
+    if (error) {
+      log('Errore: ' + error, 'error');
+      pending.reject(new Error(error));
     } else {
-      log('Comando bridge completato', 'success');
+      log('Successo: ' + pending.command, 'success');
       pending.resolve(message.data);
     }
   });
 
   // Device API
   if (!window.device) window.device = {};
+
+  // Network Interface API
+  window.networkinterface = window.networkinterface || {};
+  window.networkinterface.getWiFiIPAddress = function(successCallback, errorCallback) {
+    log('networkinterface.getWiFiIPAddress');
+    sendCommand('getWiFiIPAddress', {}, { timeout: window.__ergonDesktop ? 15000 : 4000 })
+      .then(function(result) {
+        if (!result || !result.ip) {
+          throw new Error('WiFi IP non disponibile');
+        }
+        successCallback && successCallback({
+          ip: result.ip,
+          subnet: result.subnet || '255.255.255.0'
+        });
+      })
+      .catch(function(error) {
+        log('networkinterface.getWiFiIPAddress error: ' + error.message, 'error');
+        errorCallback && errorCallback(error.message);
+      });
+  };
 
   // Cordova API
   window.cordova = window.cordova || {};
@@ -166,7 +193,10 @@
   window.cordova.plugin.http = {
     _globalHeaders: {},
     setHeader: function(key, value) {
-      log('HTTP Header impostato');
+      if (key && key.toLowerCase() === 'user-agent') {
+        value = bridgeUserAgent();
+      }
+      log('HTTP Header');
       this._globalHeaders[key] = value;
     },
     setCookie: function(url, cookie, options) {
@@ -206,7 +236,7 @@
   // InAppBrowser
   window.cordova.InAppBrowser = {
     open: function(url, target, options) {
-      log('InAppBrowser.open');
+      log('InAppBrowser.open: ' + url);
       sendCommand('inAppBrowserOpen', { url: url, target: target || '_system', options: options || '' });
     }
   };
@@ -226,6 +256,10 @@
     hide: function() {
       log('Keyboard.hide');
       return sendCommand('keyboardHide');
+    },
+    requestWebViewFocus: function() {
+      log('Keyboard.requestWebViewFocus');
+      return sendCommand('requestWebViewFocus');
     },
     close: function() {
       log('Keyboard.close (aliased to hide)');
@@ -275,6 +309,11 @@
     onNotification: function(callback) {
       log('FCM onNotification registrato');
       window._fcmNotificationCallback = callback;
+      var pending = window._pendingFcmNotifications || [];
+      window._pendingFcmNotifications = [];
+      pending.forEach(function(data) {
+        callback(data);
+      });
     },
     subscribeToTopic: function(topic) {
       return sendCommand('fcmSubscribe', { topic: topic });
@@ -290,6 +329,9 @@
     },
     getToken: function() {
       return sendCommand('fcmGetToken');
+    },
+    diagnostics: function() {
+      return sendCommand('fcmDiagnostics');
     }
   };
 
@@ -297,7 +339,12 @@
   window.getAppVersion = function() {
     return sendCommand('getAppVersion').then(function(result) {
       // Ritorna solo la stringa della versione, non l'oggetto
-      return result.version || result;
+      var version = result.version || result;
+      window.__ergonAppVersion = version;
+      if (window.cordova && window.cordova.plugin && window.cordova.plugin.http) {
+        window.cordova.plugin.http.setHeader('User-Agent', bridgeUserAgent());
+      }
+      return version;
     });
   };
 
@@ -316,7 +363,7 @@
           success && success();
         })
         .catch(function(error) {
-          log('Errore pulizia cache', 'error');
+          log('Errore pulizia cache: ' + error, 'error');
           failure && failure(error);
         });
     } else {
@@ -340,7 +387,7 @@
       filesystem: filesystem,
 
       file: function(successCallback, errorCallback) {
-        log('FileEntry.file');
+        log('FileEntry.file: ' + this.fullPath);
 
         // Determina se il file è binario dall'estensione
         var ext = this.name.split('.').pop().toLowerCase();
@@ -351,7 +398,7 @@
           .then(function(result) {
             // Controlla se c'è un errore nel result
             if (result.error) {
-              log('Errore lettura file', 'error');
+              log('Errore lettura file: ' + result.error, 'error');
               errorCallback && errorCallback({ code: result.code || 1, message: result.error });
               return;
             }
@@ -416,17 +463,17 @@
               return blob.slice(start || 0, end || blob.size, mimeType);
             };
 
-            log('File object creato');
+            log('File object creato: ' + file.name + ' (' + file.size + ' bytes, type: ' + file.type + ')');
             successCallback && successCallback(file);
           }.bind(this))
           .catch(function(error) {
-            log('Errore lettura file', 'error');
+            log('Errore lettura file: ' + error, 'error');
             errorCallback && errorCallback({ code: 1, message: error.message });
           });
       },
 
       createWriter: function(successCallback, errorCallback) {
-        log('FileEntry.createWriter');
+        log('FileEntry.createWriter: ' + this.fullPath);
         var filePath = cleanPath;
 
         var writer = {
@@ -447,20 +494,20 @@
               sendCommand('fileWrite', { path: filePath, data: reader.result })
                 .then(function(result) {
                   if (result.error) {
-                    log('Errore scrittura', 'error');
+                    log('Errore scrittura: ' + result.error, 'error');
                     writer.onerror && writer.onerror({ message: result.error });
                   } else {
-                    log('File scritto', 'success');
+                    log('File scritto: ' + filePath + ' (' + result.size + ' bytes)', 'success');
                     writer.onwriteend && writer.onwriteend();
                   }
                 })
                 .catch(function(error) {
-                  log('Errore scrittura', 'error');
+                  log('Errore scrittura: ' + error, 'error');
                   writer.onerror && writer.onerror(error);
                 });
             };
             reader.onerror = function(error) {
-              log('Errore lettura blob', 'error');
+              log('Errore lettura blob: ' + error, 'error');
               writer.onerror && writer.onerror(error);
             };
             reader.readAsText(blob);
@@ -470,7 +517,7 @@
             this.position = offset;
           },
           truncate: function(size) {
-            log('FileWriter.truncate');
+            log('FileWriter.truncate: ' + size);
           },
           abort: function() {
             log('FileWriter.abort');
@@ -481,7 +528,7 @@
       },
 
       remove: function(successCallback, errorCallback) {
-        log('FileEntry.remove');
+        log('FileEntry.remove: ' + this.fullPath);
         sendCommand('fileDelete', { path: cleanPath })
           .then(function() {
             successCallback && successCallback();
@@ -504,7 +551,7 @@
       filesystem: filesystem,
 
       getFile: function(filename, options, successCallback, errorCallback) {
-        log('DirectoryEntry.getFile');
+        log('DirectoryEntry.getFile: ' + filename);
         var filePath = (this.fullPath === '/' ? '/' : this.fullPath + '/') + filename;
         var fileEntry = createFileEntry(filePath, this.filesystem);
 
@@ -528,7 +575,7 @@
       },
 
       getDirectory: function(dirname, options, successCallback, errorCallback) {
-        log('DirectoryEntry.getDirectory');
+        log('DirectoryEntry.getDirectory: ' + dirname);
         var dirPath = (this.fullPath === '/' ? '/' : this.fullPath + '/') + dirname;
         var dirEntry = createDirectoryEntry(dirPath, this.filesystem);
         successCallback && successCallback(dirEntry);
@@ -544,7 +591,7 @@
       },
 
       removeRecursively: function(successCallback, errorCallback) {
-        log('DirectoryEntry.removeRecursively');
+        log('DirectoryEntry.removeRecursively: ' + this.fullPath);
         sendCommand('directoryRemove', { path: this.fullPath })
           .then(function() {
             successCallback && successCallback();
@@ -562,13 +609,24 @@
   };
   FileSystemMock.root = createDirectoryEntry('', FileSystemMock);
 
-  window.resolveLocalFileSystemURL = function(url, successCallback, errorCallback) {
-    log('resolveLocalFileSystemURL');
-    var path = url
+  function normalizeFileSystemPath(url) {
+    var path = (url || '')
       .replace('cdvfile://localhost/persistent/', '')
       .replace('file://', '')
-      .replace(/^data\/data\//, '')
-      .replace(/^\/+/, '');
+      .replace(/^data\/data\//, '');
+
+    // Native picker/camera paths are absolute and must stay absolute.
+    // Cordova persistent paths remain relative to the app data directory.
+    if (path.charAt(0) !== '/') {
+      path = path.replace(/^\/+/, '');
+    }
+
+    return path;
+  }
+
+  window.resolveLocalFileSystemURL = function(url, successCallback, errorCallback) {
+    log('resolveLocalFileSystemURL: ' + url);
+    var path = normalizeFileSystemPath(url);
     var isDirectory = url.endsWith('/') || path === '' || !path.includes('.');
 
     if (isDirectory) {
@@ -583,19 +641,19 @@
             successCallback && successCallback(createFileEntry(path, FileSystemMock));
           } else {
             // Il file NON esiste, chiama errorCallback
-            log('File non trovato', 'error');
+            log('File non trovato: ' + path, 'error');
             errorCallback && errorCallback({ code: 1, message: 'File non trovato' });
           }
         })
         .catch(function(error) {
-          log('Errore verifica file', 'error');
+          log('Errore verifica file: ' + error, 'error');
           errorCallback && errorCallback({ code: 1, message: error.message });
         });
     }
   };
 
   window.requestFileSystem = function(type, size, successCallback, errorCallback) {
-    log('requestFileSystem');
+    log('requestFileSystem: type=' + type + ', size=' + size);
     successCallback && successCallback(FileSystemMock);
   };
 
@@ -633,7 +691,7 @@
   if (!navigator.camera) {
     navigator.camera = {
       getPicture: function(successCallback, errorCallback, options) {
-        log('Camera.getPicture');
+        log('Camera.getPicture chiamato con options: ' + JSON.stringify(options));
 
         var sourceType = options.sourceType !== undefined ? options.sourceType : Camera.PictureSourceType.CAMERA;
         var mediaType = options.mediaType !== undefined ? options.mediaType : Camera.MediaType.PICTURE;
@@ -663,11 +721,11 @@
           saveToPhotoAlbum: options.saveToPhotoAlbum || false
         }, { timeout: 0 })  // Nessun timeout per operazioni camera
         .then(function(result) {
-          log('Camera.getPicture success', 'success');
+          log('Camera.getPicture success: ' + result.filePath, 'success');
           successCallback && successCallback(result.filePath);
         })
         .catch(function(error) {
-          log('Camera.getPicture error', 'error');
+          log('Camera.getPicture error: ' + error.message, 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -687,7 +745,7 @@
   if (!navigator.device.capture) {
     navigator.device.capture = {
       captureVideo: function(successCallback, errorCallback, options) {
-        log('Capture.captureVideo');
+        log('Capture.captureVideo chiamato con options: ' + JSON.stringify(options));
 
         sendCommand('captureVideo', {
           limit: (options && options.limit) || 1,
@@ -707,7 +765,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureVideo error', 'error');
+          log('Capture.captureVideo error: ' + error.message, 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -732,7 +790,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureImage error', 'error');
+          log('Capture.captureImage error: ' + error.message, 'error');
           errorCallback && errorCallback(error.message);
         });
       },
@@ -758,7 +816,7 @@
           successCallback && successCallback(mediaFiles);
         })
         .catch(function(error) {
-          log('Capture.captureAudio error', 'error');
+          log('Capture.captureAudio error: ' + error.message, 'error');
           errorCallback && errorCallback(error.message);
         });
       }
@@ -771,7 +829,7 @@
   if (!navigator.device.audiorecorder) {
     navigator.device.audiorecorder = {
       recordAudio: function(successCallback, errorCallback, duration) {
-        log('AudioRecorder.recordAudio');
+        log('AudioRecorder.recordAudio chiamato con duration: ' + duration);
 
         sendCommand('audioRecorderRecord', {
           duration: duration || 0
@@ -786,7 +844,7 @@
           successCallback && successCallback(jsonResult);
         })
         .catch(function(error) {
-          log('AudioRecorder.recordAudio error', 'error');
+          log('AudioRecorder.recordAudio error: ' + error.message, 'error');
           errorCallback && errorCallback(error.message);
         });
       }
@@ -827,7 +885,7 @@
   };
 
   window.FileTransfer.prototype.upload = function(filePath, server, successCallback, errorCallback, options, trustAllHosts) {
-    log('FileTransfer.upload');
+    log('FileTransfer.upload chiamato: ' + filePath + ' -> ' + server);
 
     options = options || new FileUploadOptions();
 
@@ -842,7 +900,7 @@
       headers: options.headers
     }, { timeout: 0 }) // Nessun timeout, gestito da Flutter
     .then(function(result) {
-      log('FileTransfer: Upload completato', 'success');
+      log('FileTransfer: Upload completato con status ' + result.responseCode, 'success');
 
       var uploadResult = {
         bytesSent: result.bytesSent,
@@ -854,7 +912,7 @@
       if (result.responseCode >= 200 && result.responseCode < 300) {
         successCallback && successCallback(uploadResult);
       } else {
-        log('FileTransfer: Upload fallito', 'error');
+        log('FileTransfer: Upload fallito con status ' + result.responseCode, 'error');
         errorCallback && errorCallback(new FileTransferError(
           FileTransferError.CONNECTION_ERR,
           filePath,
@@ -865,7 +923,7 @@
       }
     })
     .catch(function(error) {
-      log('FileTransfer: Errore upload', 'error');
+      log('FileTransfer: Errore upload: ' + error.message, 'error');
       errorCallback && errorCallback(new FileTransferError(
         FileTransferError.CONNECTION_ERR,
         filePath,
@@ -897,18 +955,21 @@
   // ====================================================================
   var deviceReadyFired = false;
   var deviceReadyCallbacks = [];
+  var platformReadyReceived = false;
+  var bridgeReadyInterval = null;
 
   // Override di addEventListener per intercettare deviceready
   var originalAddEventListener = document.addEventListener;
   document.addEventListener = function(type, listener, options) {
     if (type === 'deviceready') {
-      log('Listener deviceready registrato');
+      log('Listener deviceready registrato' + (deviceReadyFired ? ' (deviceready già fired, calling immediately)' : ''));
       
       if (deviceReadyFired) {
         // deviceready già dispatched, chiama il listener immediatamente
         setTimeout(function() {
           log('Chiamata immediata listener deviceready (già fired)');
-          listener.call(document, new Event('deviceready'));
+          if (typeof listener === 'function') listener.call(document, new Event('deviceready'));
+          else if (listener && typeof listener.handleEvent === 'function') listener.handleEvent(new Event('deviceready'));
         }, 0);
       } else {
         // deviceready non ancora dispatched, registra normalmente
@@ -937,12 +998,24 @@
 
     window.addEventListener('message', function(event) {
       if (event.data && event.data.type === 'PLATFORM_READY') {
+        window.__ergonCapabilities = event.data.capabilities || window.__ergonCapabilities;
+        if (platformReadyReceived) {
+          return;
+        }
+
+        platformReadyReceived = true;
+        if (bridgeReadyInterval) {
+          clearInterval(bridgeReadyInterval);
+          bridgeReadyInterval = null;
+        }
+
         log('Piattaforma pronta! Caricamento device info...', 'success');
 
         Promise.all([
           sendCommand('getDevicePlatform'),
           sendCommand('getDeviceUuid'),
-          sendCommand('getDeviceSerial')
+          sendCommand('getDeviceSerial'),
+          window.__ergonLegacyCordova ? sendCommand('getDeviceInfo') : Promise.resolve(null)
         ])
         .then(function(results) {
           var platform = results[0];
@@ -957,13 +1030,18 @@
           window.device.version = 'unknown';
           window.device.manufacturer = 'Unknown';
           window.device.isVirtual = false;
+          if (results[3]) Object.assign(window.device, results[3]);
 
           log('Device info caricato', 'success');
 
           dispatchDeviceReady();
         })
         .catch(function(error) {
-          log('Errore caricamento device info', 'error');
+          log('Errore caricamento device info: ' + error, 'error');
+          if (window.__ergonLegacyCordova || window.__ergonDesktop) {
+            window.dispatchEvent(new CustomEvent('ergonbridgeerror', { detail: error.message }));
+            return;
+          }
           window.device.platform = 'Android';
           window.device.uuid = 'unknown';
           window.device.serial = 'unknown';
@@ -972,7 +1050,24 @@
       }
     });
 
-    window.postMessage({ type: 'BRIDGE_READY' }, '*');
+    var bridgeReadyAttempts = 0;
+    function sendBridgeReady() {
+      if (platformReadyReceived) {
+        return;
+      }
+
+      bridgeReadyAttempts++;
+      window.postMessage({ type: 'BRIDGE_READY' }, '*');
+
+      if (bridgeReadyAttempts >= 40 && bridgeReadyInterval) {
+        clearInterval(bridgeReadyInterval);
+        bridgeReadyInterval = null;
+        log('PLATFORM_READY non ricevuto dopo vari tentativi', 'warn');
+      }
+    }
+
+    sendBridgeReady();
+    bridgeReadyInterval = setInterval(sendBridgeReady, 250);
   }
 
   if (document.readyState === 'loading') {

@@ -4,7 +4,7 @@ Librerie JavaScript remote per l'applicazione mobile Ergon.
 
 ## Diagnostica Flutter
 
-La revisione locale v2.0.0 legge il contratto host `window.__ergonDevTools` V1:
+Le librerie v2.0.0 leggono il contratto host `window.__ergonDevTools` V1:
 senza contratto valido debug/developer restano spenti. Gli errori operativi conservati
 sono statici e sanificati. Le distribuzioni Cordova precedenti non sono modificate.
 
@@ -13,21 +13,105 @@ L'host fornisce l'oggetto prima degli script di ogni documento WebView. Sono ric
 `debugEnabled`, `developerEnabled`. Ogni funzione richiede il proprio consenso
 (`Allowed`) e interruttore (`Enabled`) entrambi a `true`; configurazioni non valide
 disabilitano entrambe le funzioni. Lo stato viene letto a ogni uso, senza fallback
-ai vecchi flag. In Release/Profile l'host deve negare entrambi i consensi.
+ai vecchi flag.
 
-`app.config.debug` rimane una vista dinamica del contratto: assegnarlo non abilita
-la diagnostica. I client Flutter precedenti senza contratto mantengono le normali
-funzionalità con debug/developer spenti. Non sono introdotti strumenti developer.
+Developer e debug sono indipendenti. Anche nell'app Release pubblicata, Flutter può
+fornire `developerAllowed: true` e `developerEnabled: true` dopo autorizzazione remota
+verificata nativamente, mantenendo `debugAllowed: false` e `debugEnabled: false`.
+L'autorizzazione developer non accende la diagnostica e non implica una build Debug.
+Non cambia la struttura o la versione del contratto V1.
 
-Questo repository contiene gli artefatti di distribuzione, senza tooling di build
-o test. L'helper diagnostico è già incorporato negli script: non occorrono script
-aggiuntivi nei template.
+`app.config.debug` è rimosso dagli artefatti ora generati: i consumatori leggono
+direttamente il contratto V1. I client Flutter precedenti senza contratto devono
+mantenere le normali funzionalità con debug/developer spenti; il collaudo dei
+template effettivi resta necessario. Non sono introdotti strumenti developer.
 
-Gli endpoint HTTP e gli host di sviluppo sono invariati: la loro bonifica richiede
-una verifica separata dei client e degli ambienti. Anche `getProfiles` mantiene il
-comportamento preesistente che tenta di scrivere profili vuoti dopo un errore di
-lettura; va verificato separatamente rispetto alla cifratura nativa, senza reset
-o migrazioni automatiche.
+Questo repository contiene gli artefatti di distribuzione. I sorgenti canonici,
+la generazione e i test sono nel repository fratello `ergon-mobile`.
+L'helper diagnostico è incorporato in `fn.min.js`: non occorrono script aggiuntivi
+nei template. Non modificare separatamente i file generati.
+
+### Generazione dai sorgenti canonici
+
+Dalla radice del repository fratello `ergon-mobile`:
+
+```text
+node scripts/windows/frontend/build-remote-libraries.cjs --output ../ergonmobile-lib/v2.0.0/flutter
+node scripts/windows/frontend/build-remote-libraries.cjs --check --output ../ergonmobile-lib/v2.0.0/flutter
+```
+
+Sono generati soltanto:
+
+- `flutter/flutter-bridge.js`: copia identica di `assets/www/flutter-bridge-postmessage.js`;
+- `flutter/js/config.min.js`: da `assets/www/js/config.js`;
+- `flutter/js/lib/file.min.js`: da `assets/www/js/lib/file.js`;
+- `flutter/js/lib/fn.min.js`: da `assets/www/js/lib/fn.js`;
+- `flutter/js/lib/media.min.js`: da `assets/www/js/lib/media.js`.
+
+I quattro `.min.js` usano la stessa minificazione conservativa Terser delle build
+Release dell'app; non vengono distribuite source map private. `--check` non scrive
+e rileva qualsiasi divergenza. I comandi non pubblicano nulla e non modificano le
+distribuzioni `v1.x`, profili, cookie o sessioni.
+
+Gli artefatti locali ora includono le correzioni comuni sul salvataggio dei profili,
+sulla normalizzazione delle chiavi e sugli errori di lettura. Non cancellano doppioni
+già presenti. Il bridge comune conserva anche il fix FastClick iOS con Onsen
+caricato prima o dopo il bridge. Vedere `ergon-mobile/docs/remote-libraries.md`
+per prerequisiti, test e procedura di verifica prima della pubblicazione.
+
+### Attivazione e responsabilità Flutter/template
+
+Il servizio di attivazione restituisce `instance`, `license`, `url`, `activation`,
+`kind`. Flutter deve distinguere `kind: "profile"` da `kind: "developer"` prima di
+creare, unire o salvare un profilo o navigare. Per compatibilità, `kind` assente nelle
+risposte ordinarie può essere trattato come `profile`; un valore sconosciuto non
+concede autorizzazioni. Le righe developer hanno `instance`, `license` e `url` vuoti:
+non sono profili e non devono entrare nell'elenco o causare navigazioni.
+
+Verifica del codice presso il servizio HTTPS autorizzato, autorizzazione nella
+sessione nativa e disattivazione dalla pagina Info appartengono a Flutter. Il codice
+riservato resta sul server, mai negli asset pubblicati. Il JS non ripete la verifica,
+non interpreta `kind` per concedere developer e non ripristina autorizzazioni da
+`shared.json`, `localStorage`, `app.config` o altri flag legacy. Nessun controllo
+sull'IP locale viene usato come autorizzazione. L'host non deve accettare come prova
+di autorizzazione un semplice messaggio JS, booleano o JSON arbitrario.
+
+Flutter deve aggiornare il contratto nel documento corrente quando cambia lo stato
+e reiniettarlo prima degli script di ogni nuovo documento WebView. Disattivare
+developer non richiede modifiche a profili, credenziali, cookie o sessioni applicative.
+
+In questo repository l'attivazione compare come definizione di `config.endpoint.app`;
+`fn.getEntryPoint` individua un endpoint, ma non classifica le risposte di attivazione.
+Le API `newProfile`, `mergeProfile`, `editProfile`, `updateProfile`, `storeProfiles`
+sono generiche e **non filtrano `kind`**: il chiamante deve escludere le righe developer
+prima di usarle. La scrittura dei dati condivisi esclude il vecchio flag developer;
+gli altri dati applicativi rimangono preservati.
+Non sono presenti template gestionali o codice Flutter: eventuali template che
+leggono il vecchio developer dai dati condivisi o gestiscono l'attivazione vanno
+censiti e coordinati con Flutter prima di modificarli. Gli strumenti nei template
+devono consultare direttamente il contratto V1 a ogni uso, senza fallback legacy.
+
+### Verifica precedente della compatibilità developer/debug
+
+Questa verifica precede la rigenerazione dai sorgenti canonici descritta sopra:
+non attesta l'identità fra i nuovi artefatti locali e quelli ancora pubblicati.
+
+Il 22 dicembre 2026 i cinque asset pubblicati sono stati confrontati in sola lettura
+con la revisione `eb0514c`: coincidono byte per byte. I lettori V1 di bridge, config e fn
+supportano già developer acceso/debug spento. Nessun JavaScript, endpoint, query,
+template, versione o distribuzione legacy è stato modificato per questo allineamento.
+
+23 test temporanei Node superati fuori dal repository: combinazioni dei quattro booleani,
+contratti assenti/non validi, aggiornamento dello stato e simulazione di nuovi
+documenti, flag legacy, risposte con diversi `kind` senza effetti automatici,
+compatibilità client senza contratto e smoke test delle API. Le risposte di
+attivazione sono simulate: non certificano il filtraggio nel chiamante Flutter/template.
+Restano da collaudare build native, navigazione WebView reale e template effettivi.
+
+La discovery degli artefatti rigenerati usa i due host HTTPS del frontend locale.
+`getProfiles` inizializza profili vuoti solo in caso di file realmente assente
+(`code: 1`); gli altri errori vengono propagati senza reset. Questi cambiamenti
+richiedono collaudo con i client effettivi prima della pubblicazione.
 
 Prima di pubblicare, censire gli utilizzatori della directory condivisa e verificare
 client Flutter precedenti, Firefox supportati, template e cache. Conservare una copia
@@ -54,7 +138,7 @@ Questa repository contiene le librerie JavaScript necessarie per il funzionament
   - Emula API Cordova via postMessage
   - Comunicazione JavaScript - Flutter
 - `flutter/js/`
-  - `config.min.js` - Configurazione app con vista debug del contratto host V1
+   - `config.min.js` - Configurazione app con discovery HTTPS; debug nel contratto host V1
   - `lib/file.min.js` - Gestione file JSON (Con try-catch per errori)
   - `lib/fn.min.js` - Funzioni core app (Fix race condition + API aggiornata)
   - `lib/media.min.js` - Gestione media/immagini (Identico a v1.4.5)
